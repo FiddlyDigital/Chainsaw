@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { referencesToChain, referencesToSlot } from '../audio/timeline'
 import { nextId } from '../model/defaults'
 import { useProject } from '../store/project'
@@ -174,6 +174,8 @@ export function ProjectPanel() {
         ))}
       </Section>
 
+      <SoundPalette />
+
       {lastError && (
         <p className="inline-error" onClick={clearError} role="alert">
           {lastError}
@@ -191,6 +193,102 @@ function firstLine(code: string): string {
       .find((line) => line.trim().length > 0)
       ?.trim() ?? ''
   )
+}
+
+/**
+ * The sound palette: audio files on this device, playable by name.
+ *
+ * A section rather than a dialog because that is what it is — a list of things
+ * a pattern can name, sitting beside the slots and instruments that name them.
+ */
+function SoundPalette() {
+  const palette = useRuntime((state) => state.palette)
+  const addSounds = useRuntime((state) => state.addSounds)
+  const dropSound = useRuntime((state) => state.dropSound)
+  const notify = useRuntime((state) => state.notify)
+  const [busy, setBusy] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
+  const [preview, setPreview] = useState<string | null>(null)
+
+  const take = async (files: FileList | null) => {
+    const audio = [...(files ?? [])].filter(
+      (file) => file.type.startsWith('audio/') || /\.(wav|mp3|ogg|flac|m4a|aac)$/i.test(file.name),
+    )
+    if (audio.length === 0) return
+    setBusy(true)
+    const added = await addSounds(audio)
+    setBusy(false)
+    if (added.length > 0) notify(`added ${added.join(', ')}`)
+  }
+
+  return (
+    <section
+      className="panel-section palette"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault()
+        void take(event.dataTransfer.files)
+      }}
+    >
+      <h3>
+        sounds
+        <button className="mini" onClick={() => picker.current?.click()} aria-label="Add sounds" disabled={busy}>
+          +
+        </button>
+      </h3>
+      <input
+        ref={picker}
+        className="visually-hidden"
+        type="file"
+        multiple
+        accept="audio/*"
+        aria-label="Add sound files"
+        onChange={(event) => {
+          void take(event.target.files)
+          // Cleared so picking the same file twice still fires a change.
+          event.target.value = ''
+        }}
+      />
+
+      {palette.length === 0 ? (
+        <p className="hint palette-empty">
+          drop audio files here, or use +. They are kept on this device and play by name: <code>s(&quot;kick&quot;)</code>
+        </p>
+      ) : (
+        <ul>
+          {palette.map((entry) => (
+            <li key={entry.name}>
+              <button
+                className={`entry sound ${preview === entry.name ? 'current' : ''}`}
+                onClick={() => {
+                  // Straight from the blob rather than through the scheduler:
+                  // hearing what a file is should not need the transport
+                  // running, or a boundary to land on.
+                  const audio = new Audio(URL.createObjectURL(entry.blob))
+                  setPreview(entry.name)
+                  audio.onended = () => setPreview(null)
+                  void audio.play().catch(() => setPreview(null))
+                }}
+                title={`Play ${entry.name}`}
+              >
+                <span className="entry-name">{entry.name}</span>
+                <code className="entry-code">{formatBytes(entry.size)}</code>
+              </button>
+              <button className="mini" onClick={() => void dropSound(entry.name)} aria-label={`Delete sound ${entry.name}`}>
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} kB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function Section({ title, onAdd, children }: { title: string; onAdd: () => void; children: React.ReactNode }) {

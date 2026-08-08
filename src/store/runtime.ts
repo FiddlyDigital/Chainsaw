@@ -9,6 +9,15 @@ import { Engine, type EngineStatus, type ScratchMode } from '../audio/engine'
 import type { MidiOutputPort } from '../audio/midi'
 import { midiOutput, midiOutputs, midiPermissionGranted, onMidiPortsChanged, requestMidiAccess } from '../audio/midiAccess'
 import { readMidiOutputId, writeMidiOutputId } from '../persistence/midiPreference'
+import {
+  listSounds,
+  paletteSupported,
+  putSound,
+  removeSound as removePaletteSound,
+  type PaletteEntry,
+} from '../persistence/palette'
+import { forgetPaletteSound, registerPaletteSounds } from '../audio/palette'
+import { soundName } from '../audio/soundName'
 import { sceneCycles, type LiveOverride } from '../audio/timeline'
 import type { Project, Quantize } from '../model/types'
 import { useProject } from './project'
@@ -94,6 +103,20 @@ export interface RuntimeStore {
   midiOutputs: MidiOutputPort[]
   /** The output receiving clock, or null for none. */
   midiOutputId: string | null
+
+  /**
+   * The sound palette, as it is on this device.
+   *
+   * Not part of the project: it is a library rather than part of the piece, so
+   * it lives in IndexedDB alongside the MIDI preference. A project names a
+   * sound and finds it here or does not.
+   */
+  palette: PaletteEntry[]
+  /** Read the palette back and make all of it playable. */
+  refreshPalette: () => Promise<void>
+  /** Store audio files and register them. Returns the names they got. */
+  addSounds: (files: File[]) => Promise<string[]>
+  dropSound: (name: string) => Promise<void>
 
   /** The one thing on screen in every pane, whatever went wrong where. */
   notice: Notice | null
@@ -198,7 +221,55 @@ export const useRuntime = create<RuntimeStore>()((set, get) => ({
   scratchError: null,
   midiOutputs: [],
   midiOutputId: null,
+  palette: [],
   notice: null,
+
+  async refreshPalette() {
+    if (!paletteSupported()) return
+    try {
+      const palette = await listSounds()
+      registerPaletteSounds(palette)
+      set({ palette })
+    } catch (error) {
+      report('reading the sound palette')(error)
+    }
+  },
+
+  async addSounds(files) {
+    if (!paletteSupported()) {
+      get().notify('this browser will not store a sound palette', 'bad')
+      return []
+    }
+    // Named against what is already there *and* against the names chosen
+    // earlier in this same drop, or two files called `kick.wav` and `Kick.wav`
+    // would both want `kick` and the second would replace the first.
+    const taken = new Set(get().palette.map((entry) => entry.name))
+    const added: string[] = []
+    for (const file of files) {
+      const name = soundName(file.name, taken)
+      try {
+        await putSound({ name, blob: file })
+        taken.add(name)
+        added.push(name)
+      } catch (error) {
+        // Quota, most likely, and it will fail for every file after this one.
+        report(`storing "${file.name}"`)(error)
+        break
+      }
+    }
+    await get().refreshPalette()
+    return added
+  },
+
+  async dropSound(name) {
+    try {
+      await removePaletteSound(name)
+      forgetPaletteSound(name)
+      set({ palette: get().palette.filter((entry) => entry.name !== name) })
+    } catch (error) {
+      report(`removing "${name}"`)(error)
+    }
+  },
 
   notify(message, tone = 'info') {
     set({ notice: { message, tone, id: noticeId() } })
