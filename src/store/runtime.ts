@@ -18,6 +18,7 @@ import {
 } from '../persistence/palette'
 import { forgetPaletteSound, registerPaletteSounds } from '../audio/palette'
 import { soundName } from '../audio/soundName'
+import { fetchBank, type BankSound } from '../audio/sampleBank'
 import { sceneCycles, type LiveOverride } from '../audio/timeline'
 import type { Project, Quantize } from '../model/types'
 import { useProject } from './project'
@@ -117,6 +118,12 @@ export interface RuntimeStore {
   /** Store audio files and register them. Returns the names they got. */
   addSounds: (files: File[]) => Promise<string[]>
   dropSound: (name: string) => Promise<void>
+  /** What a bank holds, without downloading any of it. Network. */
+  previewBank: (source: string) => Promise<BankSound[]>
+  /** Download the chosen sounds of a bank into the palette. Network. */
+  importBank: (sounds: BankSound[]) => Promise<string[]>
+  /** How far through an import we are, or null when none is running. */
+  importing: { done: number; total: number } | null
 
   /** The one thing on screen in every pane, whatever went wrong where. */
   notice: Notice | null
@@ -222,6 +229,7 @@ export const useRuntime = create<RuntimeStore>()((set, get) => ({
   midiOutputs: [],
   midiOutputId: null,
   palette: [],
+  importing: null,
   notice: null,
 
   async refreshPalette() {
@@ -259,6 +267,57 @@ export const useRuntime = create<RuntimeStore>()((set, get) => ({
     }
     await get().refreshPalette()
     return added
+  },
+
+  async previewBank(source) {
+    return fetchBank(source)
+  },
+
+  /**
+   * Copy a bank's sounds into the palette.
+   *
+   * One at a time and reporting progress, because this is the one operation in
+   * the app that can take minutes and hundreds of megabytes: a request per
+   * sample, over someone else's connection. A failure part-way keeps what
+   * already arrived rather than rolling back — half a kit on the device beats
+   * none, and the ones that made it are already playable.
+   */
+  async importBank(sounds) {
+    if (!paletteSupported()) {
+      get().notify('this browser will not store a sound palette', 'bad')
+      return []
+    }
+    const taken = new Set(get().palette.map((entry) => entry.name))
+    const total = sounds.reduce((count, sound) => count + sound.urls.length, 0)
+    const added: string[] = []
+    let done = 0
+    set({ importing: { done, total } })
+    try {
+      for (const sound of sounds) {
+        for (const [index, url] of sound.urls.entries()) {
+          // `bd:0`, `bd:1` in Strudel are one sound with variants; the palette
+          // is flat, so a bank's variants become numbered names of their own.
+          const wanted = sound.urls.length > 1 ? `${sound.name}_${index + 1}` : sound.name
+          const name = soundName(wanted, taken)
+          try {
+            const response = await fetch(url)
+            if (!response.ok) throw new Error(`${response.status} ${response.statusText || 'failed'}`)
+            await putSound({ name, blob: await response.blob(), source: url })
+            taken.add(name)
+            added.push(name)
+          } catch (error) {
+            report(`downloading ${sound.name}`)(error)
+            return added
+          }
+          done += 1
+          set({ importing: { done, total } })
+        }
+      }
+      return added
+    } finally {
+      set({ importing: null })
+      await get().refreshPalette()
+    }
   },
 
   async dropSound(name) {
