@@ -406,7 +406,17 @@ code {
   min-height: 0;
 }
 
-.body > * {
+/*
+ * The panels, wherever they are in the tree.
+ *
+ * `.sheet > *` is not decoration: a sheet is `display: contents` on a wide
+ * screen, so the panel inside it lays out as a column of `.body` — but it is
+ * still a *grandchild* in the DOM, and selectors go by the DOM. Matching only
+ * `.body > *` left every panel without its scrolling the moment they were
+ * wrapped, which is a long list with its bottom half unreachable.
+ */
+.body > *,
+.sheet > * {
   min-width: 0;
   min-height: 0;
   overflow: auto;
