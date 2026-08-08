@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 
 /**
@@ -86,8 +87,22 @@ const palette = (page: Page) => page.locator('.palette .entry.sound')
 // reload is meant to prove survived. Playwright gives each test its own
 // context, and IndexedDB is per-context, so it starts empty anyway.
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => window.localStorage.clear())
+  await page.addInitScript(() => {
+    window.localStorage.clear()
+    // The download-and-file-input path: the one Firefox and Safari take, and
+    // the only one a headless browser can complete, since the File System
+    // Access picker needs a human.
+    delete (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker
+    delete (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker
+  })
 })
+
+/** Drive the app's own file input, which it creates when Open is pressed. */
+async function openFile(page: Page, path: string) {
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'open' }).click()
+  await (await chooser).setFiles(path)
+}
 
 test('a file picked from disk becomes a sound with a name', async ({ page }) => {
   await page.goto('.')
@@ -267,7 +282,11 @@ test('the chosen sounds land in the palette and play from there', async ({ page 
   await expect(palette(page)).toHaveCount(2)
   await expect(page.locator('.palette')).toContainText('hh_1')
   await expect(page.locator('.palette')).toContainText('hh_2')
-  // …and `bd` was not taken, because it was not chosen.
+  // …and `bd` was not taken, because it was not chosen. Also a check on the
+  // missing-sounds warning: importing a bank registers what it imported, and
+  // reading that half-filled registry would report the entire built-in kit —
+  // `bd` included — as missing.
+  await expect(page.locator('.missing-sounds')).toHaveCount(0)
   await expect(page.locator('.palette')).not.toContainText('bd')
 
   await playScratch(page, 's("hh_1*4")')
@@ -305,4 +324,116 @@ test('a bank that is not there says so, and takes nothing down with it', async (
   // The app carries on: this is a panel, not the transport.
   await page.getByRole('button', { name: 'Play' }).click()
   await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible()
+})
+
+test('a project naming a sound this device has not got says so', async ({ page }) => {
+  await page.goto('.')
+  // Nothing is missing in the demo, and nothing is claimed to be before the
+  // audio context starts and the built-in kit registers.
+  await expect(page.locator('.missing-sounds')).toHaveCount(0)
+
+  const editor = page.locator('.code-editor .cm-content')
+  await page.locator('.project-panel .entry', { hasText: 'A1' }).first().click()
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('s("mykick*4")')
+  await page.locator('.editor-head').getByRole('button', { name: 'commit' }).click()
+
+  // Still nothing: no audio context yet, so nothing has registered and every
+  // sound would look missing.
+  await expect(page.locator('.missing-sounds')).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Play' }).click()
+  await expect(page.locator('.missing-sounds')).toContainText('mykick')
+  await expect(page.locator('.missing-sounds')).toContainText('not on this device')
+  // The built-in kit is not reported: `bd` is registered like anything else.
+  await expect(page.locator('.missing-sounds')).not.toContainText('bd')
+})
+
+test('and stops saying so once the sound is there', async ({ page }) => {
+  await page.goto('.')
+  await page.locator('.project-panel .entry', { hasText: 'A1' }).first().click()
+  const editor = page.locator('.code-editor .cm-content')
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('s("kick*4")')
+  await page.locator('.editor-head').getByRole('button', { name: 'commit' }).click()
+  await page.getByRole('button', { name: 'Play' }).click()
+  await expect(page.locator('.missing-sounds')).toContainText('kick')
+
+  await addSound(page, 'kick.wav')
+
+  await expect(page.locator('.missing-sounds')).toHaveCount(0)
+})
+
+/**
+ * Handing a project to somebody else.
+ *
+ * The palette is device-local, so the only way a project's own sounds travel
+ * is if the file carries them. Driven in a browser because the round trip goes
+ * through a download, a file picker and IndexedDB, none of which a unit test
+ * has.
+ */
+test('a bundle carries the sounds the project names, and opens with them', async ({ page }) => {
+  await page.goto('.')
+  await addSound(page, 'kick.wav')
+  await addSound(page, 'unused.wav')
+
+  // Name one of them, so exactly one should travel.
+  await page.locator('.project-panel .entry', { hasText: 'A1' }).first().click()
+  const editor = page.locator('.code-editor .cm-content')
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('s("kick*4")')
+  await page.locator('.editor-head').getByRole('button', { name: 'commit' }).click()
+
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'bundle' }).click()
+  const file = await download
+  expect(file.suggestedFilename()).toBe('first-light.chainsawbundle.json')
+
+  const bundle = JSON.parse(readFileSync(await file.path(), 'utf8'))
+  expect(bundle.kind).toBe('chainsaw.bundle.v1')
+  // A bundle is a piece of music, not a backup of the whole library.
+  expect(bundle.sounds.map((sound: { name: string }) => sound.name)).toEqual(['kick'])
+
+  // Now open it somewhere with an empty palette.
+  const fresh = await page.context().browser()!.newContext()
+  await fresh.addInitScript(() => {
+    delete (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker
+  })
+  const other = await fresh.newPage()
+  await other.goto(page.url())
+  await other.waitForTimeout(500)
+  await expect(other.locator('.palette-empty')).toBeVisible()
+
+  await openFile(other, await file.path())
+  await expect(other.locator('.palette .entry.sound').first()).toContainText('kick')
+  await expect(other.locator('.notice')).toContainText('1 sound added')
+  // …and the project came with it.
+  await expect(other.locator('.project-panel')).toContainText('s("kick*4")')
+  await fresh.close()
+})
+
+test('opening a bundle keeps a sound of your own that has the same name', async ({ page }) => {
+  await page.goto('.')
+  await addSound(page, 'kick.wav')
+  await page.locator('.project-panel .entry', { hasText: 'A1' }).first().click()
+  const editor = page.locator('.code-editor .cm-content')
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('s("kick*4")')
+  await page.locator('.editor-head').getByRole('button', { name: 'commit' }).click()
+
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'bundle' }).click()
+  const file = await download
+
+  // Open it back into the same palette, which already has a `kick`.
+  await openFile(page, await file.path())
+
+  // Not overwritten: the two may be different recordings, and replacing
+  // somebody`s sound on opening a file is not a thing to do quietly.
+  await expect(page.locator('.palette .entry.sound')).toHaveCount(1)
+  await expect(page.locator('.notice')).toContainText('kept your own kick')
 })

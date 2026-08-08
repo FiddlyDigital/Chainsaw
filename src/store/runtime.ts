@@ -16,7 +16,7 @@ import {
   removeSound as removePaletteSound,
   type PaletteEntry,
 } from '../persistence/palette'
-import { forgetPaletteSound, registerPaletteSounds } from '../audio/palette'
+import { forgetPaletteSound, registerPaletteSounds, registeredSounds } from '../audio/palette'
 import { soundName } from '../audio/soundName'
 import { fetchBank, type BankSound } from '../audio/sampleBank'
 import { sceneCycles, type LiveOverride } from '../audio/timeline'
@@ -118,12 +118,21 @@ export interface RuntimeStore {
   /** Store audio files and register them. Returns the names they got. */
   addSounds: (files: File[]) => Promise<string[]>
   dropSound: (name: string) => Promise<void>
+  /** Store sounds that came with a project, keeping any local name that clashes. */
+  adoptSounds: (sounds: { name: string; blob: Blob }[]) => Promise<{ added: string[]; kept: string[] }>
   /** What a bank holds, without downloading any of it. Network. */
   previewBank: (source: string) => Promise<BankSound[]>
   /** Download the chosen sounds of a bank into the palette. Network. */
   importBank: (sounds: BankSound[]) => Promise<string[]>
   /** How far through an import we are, or null when none is running. */
   importing: { done: number; total: number } | null
+  /**
+   * Every sound name that can currently be played, or null before the audio
+   * context has started and nothing has registered anything.
+   */
+  available: string[] | null
+  /** Re-read what superdough answers to. Cheap; call it after anything registers. */
+  refreshAvailable: () => void
 
   /** The one thing on screen in every pane, whatever went wrong where. */
   notice: Notice | null
@@ -230,6 +239,20 @@ export const useRuntime = create<RuntimeStore>()((set, get) => ({
   midiOutputId: null,
   palette: [],
   importing: null,
+  available: null,
+
+  refreshAvailable() {
+    // Gated on the audio context rather than on the registry being non-empty.
+    // Registration happens when the context starts, and until it does the
+    // registry is not merely empty — it can be *partly* filled, because
+    // importing a bank registers what it imported. Trusting that would report
+    // every other sound in the project as missing, including the built-in kit.
+    if (!get().status.audioReady) {
+      set({ available: null })
+      return
+    }
+    set({ available: registeredSounds() })
+  },
   notice: null,
 
   async refreshPalette() {
@@ -238,6 +261,7 @@ export const useRuntime = create<RuntimeStore>()((set, get) => ({
       const palette = await listSounds()
       registerPaletteSounds(palette)
       set({ palette })
+      get().refreshAvailable()
     } catch (error) {
       report('reading the sound palette')(error)
     }
@@ -318,6 +342,37 @@ export const useRuntime = create<RuntimeStore>()((set, get) => ({
       set({ importing: null })
       await get().refreshPalette()
     }
+  },
+
+  /**
+   * Take in sounds that arrived with a project.
+   *
+   * A name already in the palette is left alone rather than overwritten: the
+   * bundle's sound and the local one may be different recordings, and silently
+   * replacing someone's `kick` with a stranger's is not a thing to do on
+   * opening a file. What is skipped is reported, so it can be dealt with
+   * deliberately.
+   */
+  async adoptSounds(sounds) {
+    if (!paletteSupported() || sounds.length === 0) return { added: [], kept: [] }
+    const existing = new Set(get().palette.map((entry) => entry.name))
+    const added: string[] = []
+    const kept: string[] = []
+    for (const sound of sounds) {
+      if (existing.has(sound.name)) {
+        kept.push(sound.name)
+        continue
+      }
+      try {
+        await putSound({ name: sound.name, blob: sound.blob })
+        added.push(sound.name)
+      } catch (error) {
+        report(`storing "${sound.name}"`)(error)
+        break
+      }
+    }
+    await get().refreshPalette()
+    return { added, kept }
   },
 
   async dropSound(name) {

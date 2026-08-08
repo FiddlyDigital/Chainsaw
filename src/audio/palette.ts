@@ -12,7 +12,7 @@
  * document: a reload makes new ones, and the palette in IndexedDB is what
  * survives.
  */
-import { samples } from '@strudel/webaudio'
+import { samples, soundMap } from '@strudel/webaudio'
 import { listSounds, type PaletteEntry } from '../persistence/palette'
 
 /** Live object URLs, by sound name, so a replaced sound can free its old one. */
@@ -60,4 +60,17 @@ export async function loadPalette(): Promise<string[]> {
  */
 export function forgetPaletteSound(name: string): void {
   revoke(name)
+}
+
+/**
+ * Every sound superdough currently answers to.
+ *
+ * The authoritative list, and the only honest one: it covers the built-in kit,
+ * the palette, anything a bank import brought in, and anything the prebake
+ * registered — none of which a static list could know. Empty until the audio
+ * context has started, because that is when registration happens, so an empty
+ * result means "not known yet" rather than "nothing".
+ */
+export function registeredSounds(): string[] {
+  return Object.keys(soundMap.get() ?? {})
 }

@@ -10,6 +10,8 @@
 import type { Project } from '../model/types'
 import { migrate } from '../model/migrate'
 import { formatErrors, validateProject } from '../model/validate'
+import { BUNDLE_EXTENSION, isBundle, parseBundle, serializeBundle, type ParsedBundle } from './bundle'
+import type { PaletteEntry } from './palette'
 
 export const FILE_EXTENSION = '.chainsaw.json'
 
@@ -32,14 +34,27 @@ export interface ParsedProject {
   project: Project
   /** What the file carried that this version cannot, for the caller to report. */
   dropped: string[]
+  /** Sounds that travelled with the project, when it came as a bundle. */
+  sounds?: ParsedBundle['sounds']
 }
 
+/**
+ * Read a project file, whether it is a bare document or a bundle.
+ *
+ * Told apart by the document itself rather than by its name: a bundle carries
+ * a `kind`, and anything without one is the plain project format it has always
+ * been. So a file renamed on the way through a chat app still opens.
+ */
 export function parse(text: string): ParsedProject {
   let value: unknown
   try {
     value = JSON.parse(text)
   } catch (error) {
     throw new Error(`not valid JSON: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
+  if (isBundle(value)) {
+    const { project, sounds } = parseBundle(value)
+    return { project, dropped: [], sounds }
   }
   // Before validation, not after: the schema is closed, so a field this
   // version has dropped makes the whole file invalid rather than being ignored.
@@ -78,13 +93,29 @@ export async function writeTo(handle: FileSystemFileHandle, project: Project): P
 }
 
 export function download(project: Project): void {
-  const blob = new Blob([serialize(project)], { type: 'application/json' })
+  save(serialize(project), fileName(project))
+}
+
+function save(text: string, name: string): void {
+  const blob = new Blob([text], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = fileName(project)
+  link.download = name
   link.click()
   URL.revokeObjectURL(url)
+}
+
+/**
+ * Write the project and the sounds it names as one file.
+ *
+ * A download rather than the file picker: a bundle is a thing you hand to
+ * somebody, not a thing you keep saving over. Saving stays the plain document,
+ * which is small, diffable, and what the autosave and the file handle expect.
+ */
+export async function downloadBundle(project: Project, sounds: PaletteEntry[]): Promise<void> {
+  const text = await serializeBundle(project, sounds)
+  save(text, `${fileName(project).replace(FILE_EXTENSION, '')}${BUNDLE_EXTENSION}`)
 }
 
 export interface OpenedProject extends ParsedProject {

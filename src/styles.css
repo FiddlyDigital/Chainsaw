@@ -419,6 +419,24 @@ code {
   color: var(--faint);
 }
 
+.missing-sounds {
+  margin: 4px 0 8px;
+}
+
+.missing-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.missing-list span {
+  padding: 1px 6px;
+  border: 1px solid currentcolor;
+  border-radius: 999px;
+  font-size: 10px;
+}
+
 .bank-import {
   display: flex;
   flex-direction: column;

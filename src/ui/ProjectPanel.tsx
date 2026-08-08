@@ -4,6 +4,7 @@ import { nextId } from '../model/defaults'
 import { useProject } from '../store/project'
 import { useRuntime } from '../store/runtime'
 import type { BankSound } from '../audio/sampleBank'
+import { missingSounds } from '../audio/soundRefs'
 import { CommittedInput } from './CommittedInput'
 
 /**
@@ -262,6 +263,8 @@ function SoundPalette() {
         }}
       />
 
+      <MissingSounds />
+
       {palette.length === 0 ? (
         <p className="hint palette-empty">
           drop audio files here, or use +. They are kept on this device and play by name: <code>s(&quot;kick&quot;)</code>
@@ -294,6 +297,40 @@ function SoundPalette() {
         </ul>
       )}
     </section>
+  )
+}
+
+/**
+ * What the project asks for that nothing here can play.
+ *
+ * The palette is device-local, so a project that arrived from somewhere else
+ * can name sounds this browser has never had — and superdough answers an
+ * unknown sound with silence and a line in Strudel's logger, which nobody is
+ * reading. The symptom is a track that does not sound and no clue which name
+ * is at fault; this is the clue.
+ */
+function MissingSounds() {
+  const project = useProject((state) => state.project)
+  const available = useRuntime((state) => state.available)
+
+  // `null` means nothing has registered yet — before the audio context starts
+  // every sound in the project is "missing", which is worse than saying
+  // nothing.
+  const missing = useMemo(() => (available ? missingSounds(project, new Set(available)) : []), [project, available])
+  if (missing.length === 0) return null
+
+  return (
+    <p className="inline-warning missing-sounds" role="status">
+      {missing.length === 1 ? 'This sound is' : `These ${missing.length} sounds are`} not on this device, so{' '}
+      {missing.length === 1 ? 'it' : 'they'} will play as silence — add the file, or import the bank it came from:
+      <span className="missing-list">
+        {missing.map((use) => (
+          <span key={use.name} title={`used by ${use.where.join(', ')}`}>
+            {use.name}
+          </span>
+        ))}
+      </span>
+    </p>
   )
 }
 
