@@ -220,3 +220,89 @@ test('the palette works with the network cut, which a CDN cannot', async ({ page
 
   await context.setOffline(false)
 })
+
+/**
+ * Importing a bank.
+ *
+ * The network is stubbed rather than reached: a test that downloads from
+ * raw.githubusercontent.com is a test that fails when GitHub is slow, and this
+ * is about what the app does with a sample map, not about GitHub.
+ */
+async function stubBank(page: Page, map: Record<string, unknown>) {
+  await page.route('https://raw.githubusercontent.com/**/strudel.json', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(map) }),
+  )
+  await page.route('https://raw.githubusercontent.com/**/*.wav', (route) =>
+    route.fulfill({ status: 200, contentType: 'audio/wav', body: Buffer.from(wavBytes()) }),
+  )
+}
+
+test('a bank is looked at before it is downloaded', async ({ page }) => {
+  await stubBank(page, { bd: 'bd/kick.wav', hh: ['hh/1.wav', 'hh/2.wav'] })
+  await page.goto('.')
+
+  await page.getByRole('button', { name: 'Import a sample bank' }).click()
+  await page.getByRole('button', { name: 'look' }).click()
+
+  // Nothing is downloaded yet: the map says what is in there, and the sounds
+  // are chosen with the file count in view.
+  await expect(page.locator('.bank-list li')).toHaveCount(2)
+  await expect(page.locator('.bank-list')).toContainText('hh')
+  await expect(page.locator('.bank-list')).toContainText('×2')
+  await expect(palette(page)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'nothing chosen' })).toBeDisabled()
+})
+
+test('the chosen sounds land in the palette and play from there', async ({ page }) => {
+  const fetched = await watchFetches(page)
+  await stubBank(page, { bd: 'bd/kick.wav', hh: ['hh/1.wav', 'hh/2.wav'] })
+  await page.goto('.')
+
+  await page.getByRole('button', { name: 'Import a sample bank' }).click()
+  await page.getByRole('button', { name: 'look' }).click()
+  await page.getByRole('checkbox', { name: 'hh' }).check()
+  await page.getByRole('button', { name: 'download 2 files' }).click()
+
+  // A bank's `n` variants are flat names here, because the palette is flat.
+  await expect(palette(page)).toHaveCount(2)
+  await expect(page.locator('.palette')).toContainText('hh_1')
+  await expect(page.locator('.palette')).toContainText('hh_2')
+  // …and `bd` was not taken, because it was not chosen.
+  await expect(page.locator('.palette')).not.toContainText('bd')
+
+  await playScratch(page, 's("hh_1*4")')
+  await page.waitForTimeout(2_000)
+  expect((await fetched()).filter((url) => url.startsWith('blob:'))).not.toHaveLength(0)
+})
+
+test('an imported sound outlives the network it came from', async ({ page, context }) => {
+  await stubBank(page, { bd: 'bd/kick.wav' })
+  await page.goto('.')
+
+  await page.getByRole('button', { name: 'Import a sample bank' }).click()
+  await page.getByRole('button', { name: 'look' }).click()
+  await page.getByRole('checkbox', { name: 'bd' }).check()
+  await page.getByRole('button', { name: 'download 1 file' }).click()
+  await expect(palette(page)).toHaveCount(1)
+
+  // The whole reason for copying it here rather than fetching it every time.
+  await page.evaluate(() => navigator.serviceWorker.ready)
+  await context.setOffline(true)
+  await page.reload()
+  await expect(palette(page).first()).toContainText('bd_2')
+  await context.setOffline(false)
+})
+
+test('a bank that is not there says so, and takes nothing down with it', async ({ page }) => {
+  await page.route('https://raw.githubusercontent.com/**', (route) => route.fulfill({ status: 404, body: 'nope' }))
+  await page.goto('.')
+
+  await page.getByRole('button', { name: 'Import a sample bank' }).click()
+  await page.getByRole('button', { name: 'look' }).click()
+
+  await expect(page.locator('.bank-import .inline-error')).toContainText('404')
+  await expect(palette(page)).toHaveCount(0)
+  // The app carries on: this is a panel, not the transport.
+  await page.getByRole('button', { name: 'Play' }).click()
+  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible()
+})

@@ -3,6 +3,7 @@ import { referencesToChain, referencesToSlot } from '../audio/timeline'
 import { nextId } from '../model/defaults'
 import { useProject } from '../store/project'
 import { useRuntime } from '../store/runtime'
+import type { BankSound } from '../audio/sampleBank'
 import { CommittedInput } from './CommittedInput'
 
 /**
@@ -207,6 +208,7 @@ function SoundPalette() {
   const dropSound = useRuntime((state) => state.dropSound)
   const notify = useRuntime((state) => state.notify)
   const [busy, setBusy] = useState(false)
+  const [importing, setImporting] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const [preview, setPreview] = useState<string | null>(null)
 
@@ -232,10 +234,20 @@ function SoundPalette() {
     >
       <h3>
         sounds
+        <button
+          className="mini"
+          onClick={() => setImporting((open) => !open)}
+          aria-label="Import a sample bank"
+          title="Import a bank"
+        >
+          ↓
+        </button>
         <button className="mini" onClick={() => picker.current?.click()} aria-label="Add sounds" disabled={busy}>
           +
         </button>
       </h3>
+
+      {importing && <BankImport onDone={() => setImporting(false)} />}
       <input
         ref={picker}
         className="visually-hidden"
@@ -282,6 +294,118 @@ function SoundPalette() {
         </ul>
       )}
     </section>
+  )
+}
+
+/**
+ * Pulling a bank off the network into the palette.
+ *
+ * Two steps rather than one, on purpose. Strudel's `samples('github:…')` is a
+ * single call that leaves the sounds on the network for ever; this fetches the
+ * *map* first and shows what is in it, so the download is a thing chosen with
+ * its size in view rather than a side effect of naming a bank. Dirt-Samples is
+ * a couple of thousand files.
+ */
+function BankImport({ onDone }: { onDone: () => void }) {
+  const previewBank = useRuntime((state) => state.previewBank)
+  const importBank = useRuntime((state) => state.importBank)
+  const progress = useRuntime((state) => state.importing)
+  const notify = useRuntime((state) => state.notify)
+
+  const [source, setSource] = useState('github:tidalcycles/dirt-samples')
+  const [sounds, setSounds] = useState<BankSound[] | null>(null)
+  const [chosen, setChosen] = useState<Set<string>>(new Set())
+  const [error, setError] = useState<string | null>(null)
+  const [looking, setLooking] = useState(false)
+
+  const look = async () => {
+    setLooking(true)
+    setError(null)
+    try {
+      const found = await previewBank(source)
+      setSounds(found)
+      setChosen(new Set())
+      if (found.length === 0) setError('that map has no sounds this can store')
+    } catch (failure) {
+      setSounds(null)
+      setError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      setLooking(false)
+    }
+  }
+
+  const take = async () => {
+    const wanted = (sounds ?? []).filter((sound) => chosen.has(sound.name))
+    if (wanted.length === 0) return
+    const added = await importBank(wanted)
+    if (added.length > 0) notify(`imported ${added.length} sound${added.length === 1 ? '' : 's'}`)
+    onDone()
+  }
+
+  const files = (sounds ?? []).filter((sound) => chosen.has(sound.name)).reduce((n, sound) => n + sound.urls.length, 0)
+
+  return (
+    <div className="bank-import">
+      <label className="field bank-source">
+        <span>bank</span>
+        <input
+          value={source}
+          onChange={(event) => setSource(event.target.value)}
+          onKeyDown={(event) => event.key === 'Enter' && void look()}
+          aria-label="Sample bank"
+          placeholder="github:tidalcycles/dirt-samples"
+        />
+      </label>
+      <div className="bank-actions">
+        <button onClick={() => void look()} disabled={looking || !!progress}>
+          {looking ? 'looking…' : 'look'}
+        </button>
+        <button onClick={onDone} disabled={!!progress}>
+          close
+        </button>
+      </div>
+
+      {error && <p className="inline-error">{error}</p>}
+
+      {progress && (
+        <p className="hint" role="status">
+          downloading {progress.done} of {progress.total}…
+        </p>
+      )}
+
+      {sounds && sounds.length > 0 && !progress && (
+        <>
+          <p className="hint">
+            {sounds.length} sounds. Pick what you want — every one is a download, and they are kept on this device.
+          </p>
+          <ul className="bank-list">
+            {sounds.map((sound) => (
+              <li key={sound.name}>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={chosen.has(sound.name)}
+                    onChange={(event) =>
+                      setChosen((was) => {
+                        const next = new Set(was)
+                        if (event.target.checked) next.add(sound.name)
+                        else next.delete(sound.name)
+                        return next
+                      })
+                    }
+                  />
+                  {sound.name}
+                  {sound.urls.length > 1 && <em> ×{sound.urls.length}</em>}
+                </label>
+              </li>
+            ))}
+          </ul>
+          <button onClick={() => void take()} disabled={files === 0}>
+            {files === 0 ? 'nothing chosen' : `download ${files} file${files === 1 ? '' : 's'}`}
+          </button>
+        </>
+      )}
+    </div>
   )
 }
 
