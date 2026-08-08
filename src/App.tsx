@@ -54,6 +54,12 @@ export default function App() {
     void useRuntime.getState().restoreMidi()
   }, [])
 
+  // The sound palette is read straight away so the panel can list it. Making
+  // it *playable* waits for the audio context, which waits for a gesture.
+  useEffect(() => {
+    void useRuntime.getState().refreshPalette()
+  }, [])
+
   const doSave = useCallback(async () => {
     const project = useProject.getState().project
     try {

@@ -398,6 +398,27 @@ code {
   gap: 6px;
 }
 
+/* A file input that only the + button opens, still reachable by a keyboard. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.palette-empty {
+  margin: 4px 2px 8px;
+  line-height: 1.5;
+}
+
+.entry.sound .entry-code {
+  color: var(--faint);
+}
+
 /* ── layout ────────────────────────────────────────────────── */
 
 .body {

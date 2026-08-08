@@ -199,6 +199,10 @@ export class Engine {
       await initAudio()
       const { registerBuiltInSounds } = await import('./sounds')
       registerBuiltInSounds()
+      // After the built-ins, so a palette sound of the same name wins — it is
+      // the one the performer put there on purpose.
+      const { loadPalette } = await import('./palette')
+      await loadPalette()
       await initPatternScope()
     } catch (error) {
       // Rethrown, because a caller that wanted to make a sound has to know it
