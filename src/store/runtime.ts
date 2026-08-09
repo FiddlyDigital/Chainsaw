@@ -9,6 +9,16 @@ import { Engine, type EngineStatus, type ScratchMode } from '../audio/engine'
 import type { MidiOutputPort } from '../audio/midi'
 import { midiOutput, midiOutputs, midiPermissionGranted, onMidiPortsChanged, requestMidiAccess } from '../audio/midiAccess'
 import { readMidiOutputId, writeMidiOutputId } from '../persistence/midiPreference'
+import {
+  listSounds,
+  paletteSupported,
+  putSound,
+  removeSound as removePaletteSound,
+  type PaletteEntry,
+} from '../persistence/palette'
+import { forgetPaletteSound, registerPaletteSounds, registeredSounds } from '../audio/palette'
+import { soundName } from '../audio/soundName'
+import { fetchBank, type BankSound } from '../audio/sampleBank'
 import { sceneCycles, type LiveOverride } from '../audio/timeline'
 import type { Project, Quantize } from '../model/types'
 import { useProject } from './project'
@@ -94,6 +104,35 @@ export interface RuntimeStore {
   midiOutputs: MidiOutputPort[]
   /** The output receiving clock, or null for none. */
   midiOutputId: string | null
+
+  /**
+   * The sound palette, as it is on this device.
+   *
+   * Not part of the project: it is a library rather than part of the piece, so
+   * it lives in IndexedDB alongside the MIDI preference. A project names a
+   * sound and finds it here or does not.
+   */
+  palette: PaletteEntry[]
+  /** Read the palette back and make all of it playable. */
+  refreshPalette: () => Promise<void>
+  /** Store audio files and register them. Returns the names they got. */
+  addSounds: (files: File[]) => Promise<string[]>
+  dropSound: (name: string) => Promise<void>
+  /** Store sounds that came with a project, keeping any local name that clashes. */
+  adoptSounds: (sounds: { name: string; blob: Blob }[]) => Promise<{ added: string[]; kept: string[] }>
+  /** What a bank holds, without downloading any of it. Network. */
+  previewBank: (source: string) => Promise<BankSound[]>
+  /** Download the chosen sounds of a bank into the palette. Network. */
+  importBank: (sounds: BankSound[]) => Promise<string[]>
+  /** How far through an import we are, or null when none is running. */
+  importing: { done: number; total: number } | null
+  /**
+   * Every sound name that can currently be played, or null before the audio
+   * context has started and nothing has registered anything.
+   */
+  available: string[] | null
+  /** Re-read what superdough answers to. Cheap; call it after anything registers. */
+  refreshAvailable: () => void
 
   /** The one thing on screen in every pane, whatever went wrong where. */
   notice: Notice | null
@@ -198,7 +237,153 @@ export const useRuntime = create<RuntimeStore>()((set, get) => ({
   scratchError: null,
   midiOutputs: [],
   midiOutputId: null,
+  palette: [],
+  importing: null,
+  available: null,
+
+  refreshAvailable() {
+    // Gated on the audio context rather than on the registry being non-empty.
+    // Registration happens when the context starts, and until it does the
+    // registry is not merely empty — it can be *partly* filled, because
+    // importing a bank registers what it imported. Trusting that would report
+    // every other sound in the project as missing, including the built-in kit.
+    if (!get().status.audioReady) {
+      set({ available: null })
+      return
+    }
+    set({ available: registeredSounds() })
+  },
   notice: null,
+
+  async refreshPalette() {
+    if (!paletteSupported()) return
+    try {
+      const palette = await listSounds()
+      registerPaletteSounds(palette)
+      set({ palette })
+      get().refreshAvailable()
+    } catch (error) {
+      report('reading the sound palette')(error)
+    }
+  },
+
+  async addSounds(files) {
+    if (!paletteSupported()) {
+      get().notify('this browser will not store a sound palette', 'bad')
+      return []
+    }
+    // Named against what is already there *and* against the names chosen
+    // earlier in this same drop, or two files called `kick.wav` and `Kick.wav`
+    // would both want `kick` and the second would replace the first.
+    const taken = new Set(get().palette.map((entry) => entry.name))
+    const added: string[] = []
+    for (const file of files) {
+      const name = soundName(file.name, taken)
+      try {
+        await putSound({ name, blob: file })
+        taken.add(name)
+        added.push(name)
+      } catch (error) {
+        // Quota, most likely, and it will fail for every file after this one.
+        report(`storing "${file.name}"`)(error)
+        break
+      }
+    }
+    await get().refreshPalette()
+    return added
+  },
+
+  async previewBank(source) {
+    return fetchBank(source)
+  },
+
+  /**
+   * Copy a bank's sounds into the palette.
+   *
+   * One at a time and reporting progress, because this is the one operation in
+   * the app that can take minutes and hundreds of megabytes: a request per
+   * sample, over someone else's connection. A failure part-way keeps what
+   * already arrived rather than rolling back — half a kit on the device beats
+   * none, and the ones that made it are already playable.
+   */
+  async importBank(sounds) {
+    if (!paletteSupported()) {
+      get().notify('this browser will not store a sound palette', 'bad')
+      return []
+    }
+    const taken = new Set(get().palette.map((entry) => entry.name))
+    const total = sounds.reduce((count, sound) => count + sound.urls.length, 0)
+    const added: string[] = []
+    let done = 0
+    set({ importing: { done, total } })
+    try {
+      for (const sound of sounds) {
+        for (const [index, url] of sound.urls.entries()) {
+          // `bd:0`, `bd:1` in Strudel are one sound with variants; the palette
+          // is flat, so a bank's variants become numbered names of their own.
+          const wanted = sound.urls.length > 1 ? `${sound.name}_${index + 1}` : sound.name
+          const name = soundName(wanted, taken)
+          try {
+            const response = await fetch(url)
+            if (!response.ok) throw new Error(`${response.status} ${response.statusText || 'failed'}`)
+            await putSound({ name, blob: await response.blob(), source: url })
+            taken.add(name)
+            added.push(name)
+          } catch (error) {
+            report(`downloading ${sound.name}`)(error)
+            return added
+          }
+          done += 1
+          set({ importing: { done, total } })
+        }
+      }
+      return added
+    } finally {
+      set({ importing: null })
+      await get().refreshPalette()
+    }
+  },
+
+  /**
+   * Take in sounds that arrived with a project.
+   *
+   * A name already in the palette is left alone rather than overwritten: the
+   * bundle's sound and the local one may be different recordings, and silently
+   * replacing someone's `kick` with a stranger's is not a thing to do on
+   * opening a file. What is skipped is reported, so it can be dealt with
+   * deliberately.
+   */
+  async adoptSounds(sounds) {
+    if (!paletteSupported() || sounds.length === 0) return { added: [], kept: [] }
+    const existing = new Set(get().palette.map((entry) => entry.name))
+    const added: string[] = []
+    const kept: string[] = []
+    for (const sound of sounds) {
+      if (existing.has(sound.name)) {
+        kept.push(sound.name)
+        continue
+      }
+      try {
+        await putSound({ name: sound.name, blob: sound.blob })
+        added.push(sound.name)
+      } catch (error) {
+        report(`storing "${sound.name}"`)(error)
+        break
+      }
+    }
+    await get().refreshPalette()
+    return { added, kept }
+  },
+
+  async dropSound(name) {
+    try {
+      await removePaletteSound(name)
+      forgetPaletteSound(name)
+      set({ palette: get().palette.filter((entry) => entry.name !== name) })
+    } catch (error) {
+      report(`removing "${name}"`)(error)
+    }
+  },
 
   notify(message, tone = 'info') {
     set({ notice: { message, tone, id: noticeId() } })

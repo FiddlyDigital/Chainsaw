@@ -63,6 +63,26 @@ export function useFailureReports(): void {
   }, [])
 }
 
+/**
+ * Re-read what can be played, once anything can be.
+ *
+ * Sounds register when the audio context starts — the built-in kit, the
+ * palette, whatever the prebake defines — so before that the registry is empty
+ * and "missing" would mean "all of them". This watches for the moment it stops
+ * being empty.
+ */
+export function useAvailableSounds(): void {
+  useEffect(() => {
+    let ready = useRuntime.getState().status.audioReady
+    if (ready) useRuntime.getState().refreshAvailable()
+    return useRuntime.subscribe((state) => {
+      if (state.status.audioReady === ready) return
+      ready = state.status.audioReady
+      if (ready) state.refreshAvailable()
+    })
+  }, [])
+}
+
 /** Keep a recent copy in localStorage. Never blocks, never throws. */
 export function useAutosave(): void {
   useEffect(() => {

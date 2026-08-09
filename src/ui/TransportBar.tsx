@@ -15,6 +15,8 @@ export interface TransportBarProps {
   onSaveAs: () => void
   onOpen: () => void
   onNew: () => void
+  /** Write the project and the sounds it names as one file to hand over. */
+  onBundle: () => void
 }
 
 /**
@@ -25,7 +27,7 @@ export interface TransportBarProps {
  * a collapsible tray on a narrow one, where fifteen controls would otherwise
  * wrap into four rows and leave no room for the grid.
  */
-export function TransportBar({ onSave, onSaveAs, onOpen, onNew }: TransportBarProps) {
+export function TransportBar({ onSave, onSaveAs, onOpen, onNew, onBundle }: TransportBarProps) {
   const [showMore, setShowMore] = useState(false)
   const project = useProject((state) => state.project)
   const dirty = useProject((state) => state.dirty)
@@ -226,6 +228,9 @@ export function TransportBar({ onSave, onSaveAs, onOpen, onNew }: TransportBarPr
           </button>
           <button onClick={onSaveAs} title="Save as (Ctrl+Shift+S)">
             save as
+          </button>
+          <button onClick={onBundle} title="Download the project together with the sounds it names">
+            bundle
           </button>
           {/* AGPL §13: anyone using this over a network is offered the source. */}
           <a

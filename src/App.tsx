@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { emptyProject } from './model/defaults'
 import { clearAutosave, readAutosave } from './persistence/autosave'
-import { openProject, saveAs, writeTo } from './persistence/files'
+import { downloadBundle, openProject, saveAs, writeTo } from './persistence/files'
+import { soundsToBundle } from './persistence/bundle'
+import { soundsUsed } from './audio/soundRefs'
 import { useProject } from './store/project'
 import { useRuntime } from './store/runtime'
 import { ChainEditor } from './ui/ChainEditor'
@@ -11,7 +13,14 @@ import { GridView } from './ui/GridView'
 import { ProjectPanel } from './ui/ProjectPanel'
 import { TransportBar } from './ui/TransportBar'
 import { UpdateBanner } from './ui/UpdateBanner'
-import { useAutosave, useEngineSync, useFailureReports, useSceneFollow, useShortcuts } from './ui/useAppEffects'
+import {
+  useAutosave,
+  useAvailableSounds,
+  useEngineSync,
+  useFailureReports,
+  useSceneFollow,
+  useShortcuts,
+} from './ui/useAppEffects'
 import { useKeyboardInset } from './ui/viewport'
 
 export default function App() {
@@ -19,6 +28,7 @@ export default function App() {
   useAutosave()
   useSceneFollow()
   useFailureReports()
+  useAvailableSounds()
   useKeyboardInset()
 
   const load = useProject((state) => state.load)
@@ -52,6 +62,12 @@ export default function App() {
   // …including the MIDI output, where the browser will reconnect silently.
   useEffect(() => {
     void useRuntime.getState().restoreMidi()
+  }, [])
+
+  // The sound palette is read straight away so the panel can list it. Making
+  // it *playable* waits for the audio context, which waits for a gesture.
+  useEffect(() => {
+    void useRuntime.getState().refreshPalette()
   }, [])
 
   const doSave = useCallback(async () => {
@@ -89,19 +105,39 @@ export default function App() {
       if (load(opened.project)) {
         useRuntime.getState().adoptProject()
         handle.current = opened.handle
-        // Say what an older file lost on the way in. Dropping part of someone's
-        // project without mentioning it is how they find out much later.
-        setNotice(
-          opened.dropped.length > 0
-            ? `opened ${opened.project.meta.name} — dropped ${opened.dropped.join('; ')}`
-            : `opened ${opened.project.meta.name}`,
-        )
+        // Sounds that travelled with it go into the palette before the notice,
+        // so what it says about them is true by the time it is read.
+        const taken = opened.sounds ? await useRuntime.getState().adoptSounds(opened.sounds) : { added: [], kept: [] }
+        const notes = [
+          opened.dropped.length > 0 ? `dropped ${opened.dropped.join('; ')}` : null,
+          taken.added.length > 0 ? `${taken.added.length} sound${taken.added.length === 1 ? '' : 's'} added` : null,
+          // Named rather than counted: these are the ones where what plays is
+          // the local sound rather than the one that came with the project.
+          taken.kept.length > 0 ? `kept your own ${taken.kept.join(', ')}` : null,
+        ].filter(Boolean)
+        setNotice(`opened ${opened.project.meta.name}${notes.length > 0 ? ` — ${notes.join(', ')}` : ''}`)
       }
     } catch (error) {
       if ((error as DOMException)?.name === 'AbortError') return
       setNotice(error instanceof Error ? error.message : String(error), 'bad')
     }
   }, [load, setNotice])
+
+  const doBundle = useCallback(async () => {
+    const project = useProject.getState().project
+    const used = new Set(soundsUsed(project).map((use) => use.name))
+    const sounds = soundsToBundle(useRuntime.getState().palette, used)
+    try {
+      await downloadBundle(project, sounds)
+      setNotice(
+        sounds.length > 0
+          ? `bundled ${project.meta.name} with ${sounds.length} sound${sounds.length === 1 ? '' : 's'}`
+          : `bundled ${project.meta.name} — it names no sounds of your own`,
+      )
+    } catch (error) {
+      setNotice(`could not bundle: ${error instanceof Error ? error.message : String(error)}`, 'bad')
+    }
+  }, [setNotice])
 
   const doNew = useCallback(() => {
     if (useProject.getState().dirty && !window.confirm('Discard unsaved changes and start a new project?')) return
@@ -123,7 +159,13 @@ export default function App() {
 
   return (
     <div className="app">
-      <TransportBar onSave={() => void doSave()} onSaveAs={() => void doSaveAs()} onOpen={() => void doOpen()} onNew={doNew} />
+      <TransportBar
+        onSave={() => void doSave()}
+        onSaveAs={() => void doSaveAs()}
+        onOpen={() => void doOpen()}
+        onNew={doNew}
+        onBundle={() => void doBundle()}
+      />
 
       {/*
        * `data-sheet` is what the narrow layout reads. There the grid is the

@@ -398,6 +398,91 @@ code {
   gap: 6px;
 }
 
+/* A file input that only the + button opens, still reachable by a keyboard. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.palette-empty {
+  margin: 4px 2px 8px;
+  line-height: 1.5;
+}
+
+.entry.sound .entry-code {
+  color: var(--faint);
+}
+
+.missing-sounds {
+  margin: 4px 0 8px;
+}
+
+.missing-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.missing-list span {
+  padding: 1px 6px;
+  border: 1px solid currentcolor;
+  border-radius: 999px;
+  font-size: 10px;
+}
+
+.bank-import {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 10px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.bank-source {
+  gap: 6px;
+}
+
+.bank-source input {
+  flex: 1;
+  min-width: 0;
+}
+
+.bank-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* Its own scroll: a bank is hundreds of sounds, and the panel behind it is
+   already a list. */
+.bank-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.bank-list li {
+  padding: 1px 6px;
+}
+
+.bank-list em {
+  color: var(--faint);
+  font-style: normal;
+}
+
 /* ── layout ────────────────────────────────────────────────── */
 
 .body {
@@ -406,7 +491,17 @@ code {
   min-height: 0;
 }
 
-.body > * {
+/*
+ * The panels, wherever they are in the tree.
+ *
+ * `.sheet > *` is not decoration: a sheet is `display: contents` on a wide
+ * screen, so the panel inside it lays out as a column of `.body` — but it is
+ * still a *grandchild* in the DOM, and selectors go by the DOM. Matching only
+ * `.body > *` left every panel without its scrolling the moment they were
+ * wrapped, which is a long list with its bottom half unreachable.
+ */
+.body > *,
+.sheet > * {
   min-width: 0;
   min-height: 0;
   overflow: auto;
