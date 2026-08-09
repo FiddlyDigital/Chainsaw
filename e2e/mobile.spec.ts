@@ -333,4 +333,73 @@ test.describe('the wide layout', () => {
     // A keyboard needs no help typing brackets.
     await expect(page.locator('.pattern-keys')).toHaveCount(0)
   })
+
+  /**
+   * Where the columns are, not merely that they are on screen.
+   *
+   * This is the check that was missing. Wrapping the panels in sheets changed
+   * their order in the DOM — the grid comes first now, because on a phone it is
+   * the screen — and the columns were placed by source order, so the grid ended
+   * up in the 250px column with the project panel across the middle. Every
+   * layout test asserted *visibility*, which stayed true throughout.
+   */
+  test('lays the three columns out left to right, with the grid in the middle', async ({ page }) => {
+    await page.goto('.')
+
+    const columns = await page.evaluate(() => {
+      const box = (selector: string) => {
+        const rect = document.querySelector(selector)!.getBoundingClientRect()
+        return {
+          left: Math.round(rect.x),
+          right: Math.round(rect.right),
+          top: Math.round(rect.y),
+          width: Math.round(rect.width),
+        }
+      }
+      return { project: box('.project-panel'), stage: box('.stage'), editor: box('.editor-panel') }
+    })
+
+    // In order, and not on top of one another.
+    expect(columns.project.left).toBeLessThan(columns.stage.left)
+    expect(columns.stage.left).toBeLessThan(columns.editor.left)
+    expect(columns.project.right).toBeLessThanOrEqual(columns.stage.left)
+    expect(columns.stage.right).toBeLessThanOrEqual(columns.editor.left)
+
+    // One row: three columns, not a column and whatever fell underneath it.
+    expect(columns.stage.top).toBe(columns.project.top)
+    expect(columns.editor.top).toBe(columns.project.top)
+
+    // And the grid has the most of it, because the grid is the song.
+    expect(columns.stage.width).toBeGreaterThan(columns.project.width)
+    expect(columns.stage.width).toBeGreaterThan(columns.editor.width)
+  })
+})
+
+test.describe('the two-column layout', () => {
+  // Narrow enough to drop to two columns, wide enough not to be a phone.
+  test.use({ viewport: { width: 1000, height: 900 }, hasTouch: false, isMobile: false })
+
+  test('keeps the project panel beside the grid and puts the editor under both', async ({ page }) => {
+    await page.goto('.')
+
+    const columns = await page.evaluate(() => {
+      const box = (selector: string) => {
+        const rect = document.querySelector(selector)!.getBoundingClientRect()
+        return {
+          left: Math.round(rect.x),
+          right: Math.round(rect.right),
+          top: Math.round(rect.y),
+          width: Math.round(rect.width),
+        }
+      }
+      return { project: box('.project-panel'), stage: box('.stage'), editor: box('.editor-panel') }
+    })
+
+    expect(columns.project.left).toBeLessThan(columns.stage.left)
+    expect(columns.stage.top).toBe(columns.project.top)
+    // The editor spans both of them, on the row below.
+    expect(columns.editor.top).toBeGreaterThan(columns.project.top)
+    expect(columns.editor.left).toBe(columns.project.left)
+    expect(columns.editor.right).toBe(columns.stage.right)
+  })
 })
