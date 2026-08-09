@@ -3,6 +3,7 @@ import { midiSupported } from '../audio/midiAccess'
 import { QUANTIZE_OPTIONS, type Quantize } from '../model/types'
 import { SOURCE_URL, LICENSE } from '../source'
 import { CommittedInput } from './CommittedInput'
+import { InstallButton } from './InstallButton'
 import { NumberField } from './NumberField'
 import { useProject } from '../store/project'
 import { useRuntime } from '../store/runtime'
@@ -232,6 +233,7 @@ export function TransportBar({ onSave, onSaveAs, onOpen, onNew, onBundle }: Tran
           <button onClick={onBundle} title="Download the project together with the sounds it names">
             bundle
           </button>
+          <InstallButton />
           {/* AGPL §13: anyone using this over a network is offered the source. */}
           <a
             className="source-link"
