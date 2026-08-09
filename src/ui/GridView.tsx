@@ -180,10 +180,7 @@ export function GridView() {
           <input type="checkbox" checked={autoAdvance} onChange={(event) => setAutoAdvance(event.target.checked)} />
           follow
         </label>
-        <span className="hint keys">
-          click a cell to trigger that track · click ▶ to trigger the whole scene · right-click or double-click to edit · Esc
-          stops everything
-        </span>
+        <span className="hint keys">click to trigger · ▶ fires the scene · right-click to edit · Esc stops everything</span>
       </div>
     </div>
   )
